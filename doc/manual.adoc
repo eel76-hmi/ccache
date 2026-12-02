@@ -1917,8 +1917,8 @@ Required configuration:
 
 1. Set <<config_sloppiness,*sloppiness*>> to `pch_defines,time_macros`
 
-   * This is needed because ccache can't detect time macro usage or `#define`
-     changes when using PCH.
+   * `time_macros` is needed because ccache can't detect time macro usage when
+     using PCH.
    * Consider adding `include_file_mtime,include_file_ctime` for newly created
      files (see _<<Handling of newly created source files>>_).
 
