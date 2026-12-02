@@ -439,6 +439,73 @@ fi
 
 pch_suite_gcc() {
     # -------------------------------------------------------------------------
+    TEST "Create .gch, -include of its header, old .gch present"
+
+    # CMake recreates a PCH like this after a header change. GCC doesn't read
+    # the old .gch, so it isn't an input of the compilation.
+    echo '/* generated */' >pch_wrapper.c
+    backdate pch_wrapper.c
+    CCACHE_SLOPPINESS="$DEFAULT_SLOPPINESS pch_defines time_macros" $CCACHE_COMPILE $SYSROOT -x c-header -include pch.h -c pch_wrapper.c -o pch.h.gch
+    expect_stat cache_miss 1
+
+    echo '#include <string.h> /*change pch*/' >>pch.h
+    backdate pch.h
+    for i in 1 2; do
+        CCACHE_SLOPPINESS="$DEFAULT_SLOPPINESS pch_defines time_macros" $CCACHE_COMPILE $SYSROOT -x c-header -include pch.h -c pch_wrapper.c -o pch.h.gch
+    done
+    expect_stat direct_cache_hit 1
+    expect_stat cache_miss 2
+    expect_stat modified_input_file 0
+
+    # -------------------------------------------------------------------------
+    TEST "Create .gch, -include of another header, old .gch present"
+
+    # GCC reads pch.h, not pch.h.gch, when it creates a precompiled header.
+    $COMPILER $SYSROOT -c pch.h
+    backdate pch.h.gch
+    echo '/* other */' >other.h
+    backdate other.h
+    CCACHE_SLOPPINESS="$DEFAULT_SLOPPINESS pch_defines time_macros" $CCACHE_COMPILE $SYSROOT -include pch.h -c other.h -o other.h.gch
+    expect_stat cache_miss 1
+
+    echo '#include <string.h> /*change pch*/' >>pch.h
+    backdate pch.h
+    CCACHE_SLOPPINESS="$DEFAULT_SLOPPINESS pch_defines time_macros" $CCACHE_COMPILE $SYSROOT -include pch.h -c other.h -o other.h.gch
+    expect_stat direct_cache_hit 0
+    expect_stat cache_miss 2
+
+    # Without time_macros, which only using a PCH needs.
+    CCACHE_SLOPPINESS="$DEFAULT_SLOPPINESS pch_defines" $CCACHE_COMPILE $SYSROOT -include pch.h -c other.h -o other.h.gch
+    expect_stat direct_cache_hit 1
+    expect_stat cache_miss 2
+
+    # -------------------------------------------------------------------------
+    TEST "Create .gch, -include of its header, -fpch-preprocess, old .gch present"
+
+    # CMake creates a PCH like this, here with -fpch-preprocess in the user's
+    # flags. GCC doesn't read the old .gch, but its preprocessor would replace
+    # the header with a pragma naming it. Step new1 is a new build folder.
+    echo '/* generated */' >pch_wrapper.c
+    backdate pch_wrapper.c
+    for step in 1 2 new1 3; do
+        if [ $step = new1 ]; then
+            rm defines.h.gch
+        fi
+        name=VALUE_${step#new}
+        printf '#define %s\n' $name >defines.h
+        backdate defines.h
+        CCACHE_SLOPPINESS="$DEFAULT_SLOPPINESS pch_defines time_macros include_file_mtime" $CCACHE_COMPILE $SYSROOT -fpch-preprocess -x c-header -include defines.h -c pch_wrapper.c -o defines.h.gch
+
+        printf '#ifndef %s\n#error stale PCH\n#endif\n' $name >use.c
+        if ! $COMPILER $SYSROOT -include defines.h -c use.c; then
+            test_failed "Stale PCH for $name"
+        fi
+    done
+    expect_stat direct_cache_hit 1
+    expect_stat preprocessed_cache_hit 0
+    expect_stat cache_miss 3
+
+    # -------------------------------------------------------------------------
     TEST "Use .gch found through -I in depend mode"
 
     mkdir inc
