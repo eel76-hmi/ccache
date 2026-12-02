@@ -194,6 +194,29 @@ EOF
     expect_equal_text_content stderr-mf.txt stderr-baseline.txt
 
     # -------------------------------------------------------------------------
+    if ! $HOST_OS_WINDOWS; then
+        TEST "Include file that is not a regular file"
+
+        cat >compiler.sh <<EOF
+#!/bin/sh
+printf x >>compiler.runs
+exec $COMPILER "\$@"
+EOF
+        chmod +x compiler.sh
+        backdate compiler.sh
+        printf '#include "/dev/null"\n#warning devnull\n' >devnull.c
+        $COMPILER -c devnull.c 2>stderr-baseline.txt
+        rm devnull.o
+
+        CCACHE_DEPEND=1 $CCACHE ./compiler.sh -MD -c devnull.c 2>stderr.txt
+        expect_stat bad_input_file 1
+        expect_exists devnull.o
+        expect_exists devnull.d
+        expect_content compiler.runs x # the compiler ran once
+        expect_equal_text_content stderr.txt stderr-baseline.txt
+    fi
+
+    # -------------------------------------------------------------------------
     # This test case covers a case in depend mode with unchanged source file
     # between compilations, but with changed headers. Header contents do not
     # affect the common hash (by which the manifest is stored in the cache),

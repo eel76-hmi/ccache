@@ -41,7 +41,7 @@ def run_in_cp850_console(ccache_test, args):
     )
 
 
-def assert_falls_back_to_compiler(ccache_test, cl_args):
+def assert_not_cached(ccache_test, cl_args):
     expected = run_in_cp850_console(ccache_test, cl_args).stdout
     assert "Größe".encode("cp850") in expected
     obj = ccache_test.workdir / "test.obj"
@@ -65,13 +65,13 @@ def test_msvc_utf8_false_falls_back_to_compiler(ccache_test):
     # Without /utf-8, cl.exe writes the paths in its preprocessor output in the
     # ANSI code page.
     ccache_test.env["CCACHE_NOMSVC_UTF8"] = "1"
-    assert_falls_back_to_compiler(ccache_test, write_non_ascii_header(ccache_test))
+    assert_not_cached(ccache_test, write_non_ascii_header(ccache_test))
 
 
 # In depend mode, ccache takes the include files from the /showIncludes lines.
 # With base_dir, it makes the paths in them and in diagnostics relative.
 @pytest.mark.parametrize("mode", ["depend", "base_dir", "base_dir_show_includes"])
-def test_non_utf8_path_in_output_falls_back_to_compiler(ccache_test, mode):
+def test_non_utf8_path_in_output_is_not_cached(ccache_test, mode):
     cl_args = write_non_ascii_source_dir(ccache_test)
     if mode == "depend":
         ccache_test.env["CCACHE_DEPEND"] = "1"
@@ -79,7 +79,11 @@ def test_non_utf8_path_in_output_falls_back_to_compiler(ccache_test, mode):
         ccache_test.env["CCACHE_BASEDIR"] = str(ccache_test.workdir)
     if mode == "base_dir_show_includes":
         cl_args.append("/showIncludes")
-    assert_falls_back_to_compiler(ccache_test, cl_args)
+    assert_not_cached(ccache_test, cl_args)
+    # cl.exe has already written the object, so ccache sends its output instead of
+    # running it again. Without depend mode, ccache runs the preprocessor first.
+    log = ccache_test.log_file.read_text(errors="replace")
+    assert log.count("Executing") == (1 if mode == "depend" else 2)
 
 
 # ccache passes the /I path below base_dir to cl.exe as a relative path, so

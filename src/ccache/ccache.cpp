@@ -1262,7 +1262,7 @@ write_result(Context& ctx,
 }
 
 static tl::expected<util::Bytes, Failure>
-rewrite_stdout_from_compiler(const Context& ctx, util::Bytes&& stdout_data)
+rewrite_stdout_from_compiler(const Context& ctx, const util::Bytes& stdout_data)
 {
   using util::Tokenizer;
   using Mode = Tokenizer::Mode;
@@ -1334,7 +1334,7 @@ rewrite_stdout_from_compiler(const Context& ctx, util::Bytes&& stdout_data)
     }
     return new_stdout_data;
   } else {
-    return std::move(stdout_data);
+    return util::Bytes();
   }
 }
 
@@ -1458,13 +1458,8 @@ to_cache(Context& ctx,
                                ctx.cpp_stderr_data.end());
   }
 
-  TRY_ASSIGN(result->stdout_data,
-             rewrite_stdout_from_compiler(ctx, std::move(result->stdout_data)));
-
-  if (result->exit_status != 0) {
-    LOG("Compiler gave exit status {}", result->exit_status);
-
-    // We can output stderr immediately instead of rerunning the compiler.
+  // We can output stderr immediately instead of rerunning the compiler.
+  const auto send_output_and_fail = [&](Failure failure) {
     core::send_to_console(
       ctx, util::to_string_view(result->stderr_data), STDERR_FILENO);
     core::send_to_console(
@@ -1472,24 +1467,37 @@ to_cache(Context& ctx,
       util::to_string_view(compiler::strip_includes_from_msvc_show_includes(
         ctx, std::move(result->stdout_data))),
       STDOUT_FILENO);
-
-    auto failure = Failure(Statistic::compile_failed);
     failure.set_exit_code(result->exit_status);
     return tl::unexpected(failure);
+  };
+
+  // If the rewrite fails, the paths stay as the compiler wrote them.
+  auto stdout_data = rewrite_stdout_from_compiler(ctx, result->stdout_data);
+  if (!stdout_data) {
+    return send_output_and_fail(stdout_data.error());
+  }
+  result->stdout_data = std::move(*stdout_data);
+
+  if (result->exit_status != 0) {
+    LOG("Compiler gave exit status {}", result->exit_status);
+    return send_output_and_fail(Statistic::compile_failed);
   }
 
   if (ctx.config.depend_mode()) {
     ASSERT(depend_mode_hash);
+    tl::expected<Hash::Digest, Failure> key;
     if (ctx.args_info.generating_dependencies) {
-      TRY_ASSIGN(result_key, result_key_from_depfile(ctx, *depend_mode_hash));
+      key = result_key_from_depfile(ctx, *depend_mode_hash);
     } else if (ctx.args_info.generating_includes) {
-      TRY_ASSIGN(
-        result_key,
-        result_key_from_includes(
-          ctx, *depend_mode_hash, util::to_string_view(result->stdout_data)));
+      key = result_key_from_includes(
+        ctx, *depend_mode_hash, util::to_string_view(result->stdout_data));
     } else {
       ASSERT(false);
     }
+    if (!key) {
+      return send_output_and_fail(key.error());
+    }
+    result_key = *key;
     LOG("Got result key from dependency file");
     LOG("Result key: {}", util::format_base16(*result_key));
   }
